@@ -1,0 +1,98 @@
+/* Дизайн-токены: «Архивная книга и экзаменационный бланк» (без фиолетового, без неона) */
+:root {
+  --bg: #F6F4EE;
+  --surface: #FCFBF8;
+  --panel: #ECE8DE;
+  --panel-hover: #E3DEC8;
+  --ink: #1A1917;
+  --muted: #57534A;
+  --subtle: #706B60;
+  --line: rgba(26, 25, 23, 0.13);
+  --line-strong: rgba(26, 25, 23, 0.28);
+
+  /* Один дисциплинированный акцент: архивный кирпично-красный */
+  --accent: #9E2A22;
+  --accent-hover: #822019;
+  --accent-soft: rgba(158, 42, 34, 0.09);
+  --accent-border: rgba(158, 42, 34, 0.36);
+  --accent-ink: #FCFBF8;
+
+  /* Семантика оценки */
+  --ok: #1E5D3A;
+  --ok-soft: rgba(30, 93, 58, 0.10);
+  --ok-border: rgba(30, 93, 58, 0.42);
+  --err: #9E2A22;
+  --err-soft: rgba(158, 42, 34, 0.09);
+  --err-border: rgba(158, 42, 34, 0.46);
+  --warn: #8B5712;
+  --warn-soft: rgba(139, 87, 18, 0.11);
+  --warn-border: rgba(139, 87, 18, 0.38);
+
+  /* Типографика */
+  --font-display: 'Literata', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Golos Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Шкала скруглений */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+
+  /* Отступы и размеры */
+  --nav-h: 64px;
+  --tab-h: 62px;
+  --gut: 20px;
+  --wrap-max: 1120px;
+
+  /* Движение */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-fast: 140ms;
+  --t-med: 220ms;
+
+  /* Тени — минимальные, бумажные */
+  --shadow-card: 0 1px 2px rgba(26, 25, 23, 0.04);
+  --shadow-pop: 0 14px 40px rgba(26, 25, 23, 0.14);
+}
+
+html[data-theme="dark"] {
+  --bg: #151412;
+  --surface: #1D1B18;
+  --panel: #26231F;
+  --panel-hover: #302C26;
+  --ink: #EDE9E0;
+  --muted: #B1ABA0;
+  --subtle: #968F83;
+  --line: rgba(237, 233, 224, 0.13);
+  --line-strong: rgba(237, 233, 224, 0.28);
+
+  --accent: #D65E54;
+  --accent-hover: #E07168;
+  --accent-soft: rgba(214, 94, 84, 0.15);
+  --accent-border: rgba(214, 94, 84, 0.45);
+  --accent-ink: #151412;
+
+  --ok: #59B47E;
+  --ok-soft: rgba(89, 180, 126, 0.14);
+  --ok-border: rgba(89, 180, 126, 0.45);
+  --err: #E06B60;
+  --err-soft: rgba(224, 107, 96, 0.14);
+  --err-border: rgba(224, 107, 96, 0.46);
+  --warn: #DFAB59;
+  --warn-soft: rgba(223, 171, 89, 0.14);
+  --warn-border: rgba(223, 171, 89, 0.42);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-pop: 0 18px 46px rgba(0, 0, 0, 0.52);
+}
+
+@media (min-width: 768px) {
+  :root {
+    --gut: 32px;
+  }
+}
+
+@media (min-width: 1120px) {
+  :root {
+    --gut: 40px;
+  }
+}
