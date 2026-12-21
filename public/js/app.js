@@ -9,6 +9,7 @@ import {
   defaultState,
   loadState,
   saveState,
+  pruneQuestionRefs,
   recordAnswer,
   recordOralSelfGrade,
   getTopicPct,
@@ -50,6 +51,7 @@ const DIFF_LABELS = {
 const KEY_LETTERS = ['А', 'Б', 'В', 'Г'];
 
 let QUESTIONS = [];
+let VALID_Q_IDS = new Set();
 let TOPICS_DATA = null;
 let TOPIC_MAP = new Map();
 let state = loadState();
@@ -57,8 +59,10 @@ let state = loadState();
 let currentView = 'home';
 let quiz = null;
 let sprintTimerId = null;
+let sprintAdvanceId = null;
 let oralTimerId = null;
 let toastTimerId = null;
+let lastFocusedEl = null;
 
 // Состояние представлений
 let selectedTicketId = null;
@@ -86,6 +90,15 @@ function fmtNum(n) {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
 }
 
+function pluralRu(n, one, few, many) {
+  const m100 = Math.abs(n) % 100;
+  const m10 = m100 % 10;
+  if (m100 >= 11 && m100 <= 14) return many;
+  if (m10 === 1) return one;
+  if (m10 >= 2 && m10 <= 4) return few;
+  return many;
+}
+
 function showToast(msg) {
   const el = document.getElementById('toast');
   if (!el) return;
@@ -109,6 +122,8 @@ function syncHeaderControls() {
     on.hidden = !state.sound;
     off.hidden = state.sound;
   }
+  const soundBtn = document.getElementById('btn-sound');
+  if (soundBtn) soundBtn.setAttribute('aria-pressed', String(Boolean(state.sound)));
 
   const isDark = document.documentElement.dataset.theme === 'dark';
   const td = document.getElementById('icon-theme-dark');
@@ -117,6 +132,8 @@ function syncHeaderControls() {
     td.hidden = isDark;
     tl.hidden = !isDark;
   }
+  const themeBtn = document.getElementById('btn-theme');
+  if (themeBtn) themeBtn.setAttribute('aria-pressed', String(isDark));
 
   document.querySelectorAll('[data-nav]').forEach((btn) => {
     const target = btn.getAttribute('data-nav');
@@ -144,7 +161,12 @@ function getOverallPct() {
 }
 
 function getUniqueSeenCount() {
-  return Object.keys(state.qStats).length;
+  if (!VALID_Q_IDS.size) return Object.keys(state.qStats).length;
+  let count = 0;
+  for (const k of Object.keys(state.qStats)) {
+    if (VALID_Q_IDS.has(Number(k))) count += 1;
+  }
+  return count;
 }
 
 function getTopicCountMap() {
@@ -164,6 +186,10 @@ function stopTimers() {
     clearInterval(sprintTimerId);
     sprintTimerId = null;
   }
+  if (sprintAdvanceId) {
+    clearTimeout(sprintAdvanceId);
+    sprintAdvanceId = null;
+  }
   if (oralTimerId) {
     clearInterval(oralTimerId);
     oralTimerId = null;
@@ -171,9 +197,15 @@ function stopTimers() {
 }
 
 function navigate(view) {
-  if (view !== 'quiz' && sprintTimerId) {
-    clearInterval(sprintTimerId);
-    sprintTimerId = null;
+  if (view !== 'quiz') {
+    if (sprintTimerId) {
+      clearInterval(sprintTimerId);
+      sprintTimerId = null;
+    }
+    if (sprintAdvanceId) {
+      clearTimeout(sprintAdvanceId);
+      sprintAdvanceId = null;
+    }
   }
   if (view !== 'oral' && oralTimerId) {
     clearInterval(oralTimerId);
@@ -191,6 +223,7 @@ function navigate(view) {
 function openDrawer(topicId, depth = 'simple') {
   const t = TOPIC_MAP.get(Number(topicId));
   if (!t) return;
+  lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   drawerTopicId = t.id;
   drawerDepth = depth;
   renderDrawer();
@@ -203,6 +236,10 @@ function closeDrawer() {
   document.getElementById('drawer-backdrop').hidden = true;
   document.getElementById('topic-drawer').hidden = true;
   drawerTopicId = null;
+  if (lastFocusedEl && lastFocusedEl.isConnected) {
+    lastFocusedEl.focus();
+  }
+  lastFocusedEl = null;
 }
 
 function renderLinesHtml(lines) {
@@ -381,11 +418,14 @@ function answerCurrent(optIdx) {
 
   syncHeaderControls();
 
-  // В спринте сразу переходим дальше через 320 мс, чтобы не терять темп
+  // В спринте сразу переходим дальше, чтобы не терять темп
   if (quiz.kind === 'sprint') {
+    clearTimeout(sprintAdvanceId);
     renderQuiz();
-    setTimeout(() => {
-      if (quiz && quiz.kind === 'sprint' && !quiz.finished && currentView === 'quiz') {
+    const activeQuiz = quiz;
+    sprintAdvanceId = setTimeout(() => {
+      sprintAdvanceId = null;
+      if (quiz === activeQuiz && quiz.kind === 'sprint' && !quiz.finished && currentView === 'quiz') {
         nextQuestion();
       }
     }, isCorrect ? 260 : 680);
@@ -431,6 +471,8 @@ function finishQuiz() {
   quiz.finished = true;
   clearInterval(sprintTimerId);
   sprintTimerId = null;
+  clearTimeout(sprintAdvanceId);
+  sprintAdvanceId = null;
 
   let passed = true;
   let grade = 'Зачёт';
@@ -469,7 +511,28 @@ function finishQuiz() {
 /* ==================== УСТНЫЙ БИЛЕТ ==================== */
 function ensureOralDraft(forceNew = false) {
   if (!forceNew && state.oralDraft && Array.isArray(state.oralDraft.topics) && state.oralDraft.topics.length === 2) {
-    return state.oralDraft;
+    const d = state.oralDraft;
+    if (d.running && typeof d.endsAt === 'number' && Number.isFinite(d.endsAt)) {
+      d.timeLeft = Math.max(0, Math.ceil((d.endsAt - Date.now()) / 1000));
+      if (d.timeLeft === 0) {
+        d.running = false;
+        d.endsAt = null;
+        saveState(state);
+      }
+    }
+    return d;
+  }
+  if (forceNew && state.oralDraft && Array.isArray(state.oralDraft.topics) && state.oralDraft.topics.length === 2) {
+    const prev = state.oralDraft;
+    const anyGraded = prev.topics.some((tid) => prev.graded && (prev.graded[tid] === 0 || prev.graded[tid] === 1 || prev.graded[tid] === 2));
+    if (anyGraded) {
+      state.oralHistory.unshift({
+        ts: Date.now(),
+        topics: [...prev.topics],
+        graded: { [prev.topics[0]]: prev.graded[prev.topics[0]] ?? null, [prev.topics[1]]: prev.graded[prev.topics[1]] ?? null },
+      });
+      state.oralHistory = state.oralHistory.slice(0, 12);
+    }
   }
   const pair = pickOralPair(getWeakList(), oralMode);
   state.oralDraft = {
@@ -479,6 +542,7 @@ function ensureOralDraft(forceNew = false) {
     graded: { [pair[0]]: null, [pair[1]]: null },
     timeLeft: 15 * 60,
     running: false,
+    endsAt: null,
     depth: 'simple',
     createdAt: Date.now(),
   };
@@ -488,6 +552,11 @@ function ensureOralDraft(forceNew = false) {
 
 function startOralClock() {
   clearInterval(oralTimerId);
+  const activeDraft = state.oralDraft;
+  if (activeDraft && activeDraft.running && !activeDraft.endsAt) {
+    activeDraft.endsAt = Date.now() + activeDraft.timeLeft * 1000;
+    saveState(state);
+  }
   oralTimerId = setInterval(() => {
     const draft = state.oralDraft;
     if (!draft || !draft.running || currentView !== 'oral') {
@@ -495,7 +564,11 @@ function startOralClock() {
       oralTimerId = null;
       return;
     }
-    draft.timeLeft = Math.max(0, draft.timeLeft - 1);
+    if (typeof draft.endsAt === 'number' && Number.isFinite(draft.endsAt)) {
+      draft.timeLeft = Math.max(0, Math.ceil((draft.endsAt - Date.now()) / 1000));
+    } else {
+      draft.timeLeft = Math.max(0, draft.timeLeft - 1);
+    }
     const el = document.getElementById('oral-timer-val');
     if (el) {
       el.textContent = formatTimer(draft.timeLeft);
@@ -503,6 +576,7 @@ function startOralClock() {
     }
     if (draft.timeLeft === 0) {
       draft.running = false;
+      draft.endsAt = null;
       clearInterval(oralTimerId);
       oralTimerId = null;
       playFinish(true);
@@ -532,7 +606,7 @@ function renderHome() {
         </div>
         <h1 class="home-title">Бесконечный тренажёр к&nbsp;зачёту по&nbsp;истории России</h1>
         <p class="home-lead">
-          1&nbsp;303 вопроса с перемешиванием порядка, вариантов ответа и сложности. Отдельные режимы для билета из 20 вопросов, устного плана на 15 минут и разбора шести слабых тем.
+          ${fmtNum(QUESTIONS.length)}&nbsp;${pluralRu(QUESTIONS.length, 'вопрос', 'вопроса', 'вопросов')} с перемешиванием порядка, вариантов ответа и сложности. Отдельные режимы для билета из 20 вопросов, устного плана на 15 минут и разбора шести слабых тем.
         </p>
         <div class="home-cta-row">
           <button type="button" class="btn btn--primary" id="cta-endless">
@@ -958,7 +1032,17 @@ function renderQuiz() {
       const val = Number(el.getAttribute('data-set-diff'));
       state.diffFilter = val;
       saveState(state);
-      startEndless({ title: quiz.title, topicIds: quiz.topicIds, diffFilter: val });
+      const nextPool = filterPool(QUESTIONS, { topicIds: quiz.topicIds, diffFilter: val });
+      const exactMatch = val === 0 || nextPool.some((item) => item.d === val);
+      if (!exactMatch) {
+        showToast('В выбранной теме нет вопросов этой сложности');
+      }
+      quiz.diffFilter = val;
+      quiz.pool = nextPool;
+      const nxt = pickNextEndless(quiz.pool, state, getWeakList(), quiz.current ? quiz.current.q.id : null, state.smartWeight);
+      quiz.current = presentQuestion(nxt);
+      quiz.chosenIdx = null;
+      renderQuiz();
     });
   });
 
@@ -1166,7 +1250,9 @@ function renderOral() {
   if (draft.running) startOralClock();
 
   document.getElementById('oral-toggle').addEventListener('click', () => {
+    if (!draft.running && draft.timeLeft === 0) draft.timeLeft = 15 * 60;
     draft.running = !draft.running;
+    draft.endsAt = draft.running ? Date.now() + draft.timeLeft * 1000 : null;
     saveState(state);
     if (draft.running) startOralClock();
     else {
@@ -1179,6 +1265,7 @@ function renderOral() {
   document.getElementById('oral-reset-t').addEventListener('click', () => {
     draft.timeLeft = 15 * 60;
     draft.running = false;
+    draft.endsAt = null;
     clearInterval(oralTimerId);
     oralTimerId = null;
     saveState(state);
@@ -1241,12 +1328,9 @@ function renderOral() {
       const tid = Number(tidStr);
       const score = Number(scoreStr);
       const prev = draft.graded[tid];
+      if (prev === score) return;
       draft.graded[tid] = score;
-      if (prev === null || prev === undefined) {
-        recordOralSelfGrade(state, tid, score);
-      } else {
-        saveState(state);
-      }
+      recordOralSelfGrade(state, tid, score, prev);
       showToast(score === 2 ? `№${tid} отмечен как уверенный` : score === 1 ? `№${tid} — стоит повторить` : `№${tid} добавлен в приоритет`);
       renderOral();
     });
@@ -1254,19 +1338,50 @@ function renderOral() {
 }
 
 /* ==================== РЕНДЕР: ШПОРА / КОНСПЕКТ ==================== */
+function renderGuideListHtml() {
+  const qLower = guideQuery.trim().toLowerCase();
+  const list = TOPICS_DATA.topics.filter((t) => {
+    if (guideBlock === -1 && !t.weak) return false;
+    if (guideBlock > 0 && t.block !== guideBlock) return false;
+    if (qLower) {
+      const hay = `${t.id} ${t.title} ${t.short} ${t.simple.join(' ')} ${t.full.join(' ')}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+  return list.length
+    ? list
+        .map(
+          (t) => `<article class="guide-card">
+            <div class="guide-card__head">
+              <div>
+                <div class="q-meta" style="margin-bottom:2px">
+                  <span class="badge ${t.weak ? 'badge--warn' : ''}">Вопрос №${t.id}${t.weak ? ' · Приоритет' : ''}</span>
+                </div>
+                <h2 class="guide-card__title">${esc(t.title)}</h2>
+              </div>
+              <button type="button" class="btn btn--secondary btn--sm" data-g-drill="${t.id}">Тренировать</button>
+            </div>
+            ${renderLinesHtml(guideDepth === 'full' ? t.full : t.simple)}
+          </article>`
+        )
+        .join('')
+    : '<p class="muted">По вашему запросу ничего не найдено.</p>';
+}
+
+function bindGuideDrillButtons(container) {
+  container.querySelectorAll('[data-g-drill]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const tid = Number(b.getAttribute('data-g-drill'));
+      const t = TOPIC_MAP.get(tid);
+      startEndless({ title: `№${tid} · ${t.short}`, topicIds: [tid] });
+    });
+  });
+}
+
 function renderGuide() {
   let bodyHtml = '';
   if (guideTab === 'topics') {
-    const qLower = guideQuery.trim().toLowerCase();
-    const list = TOPICS_DATA.topics.filter((t) => {
-      if (guideBlock === -1 && !t.weak) return false;
-      if (guideBlock > 0 && t.block !== guideBlock) return false;
-      if (qLower) {
-        const hay = `${t.id} ${t.title} ${t.short} ${t.simple.join(' ')} ${t.full.join(' ')}`.toLowerCase();
-        if (!hay.includes(qLower)) return false;
-      }
-      return true;
-    });
     bodyHtml = `
       <div class="guide-controls">
         <input type="search" class="search-input" id="guide-search" placeholder="Поиск по датам, именам, терминам…" value="${esc(guideQuery)}" aria-label="Поиск по конспекту">
@@ -1282,26 +1397,7 @@ function renderGuide() {
           ${TOPICS_DATA.blocks.map((b) => `<button type="button" class="seg-btn ${guideBlock === b.id ? 'is-active' : ''}" data-g-block="${b.id}">Блок ${b.id}</button>`).join('')}
         </div>
       </div>
-      <div class="guide-list">
-        ${list.length
-          ? list
-              .map(
-                (t) => `<article class="guide-card">
-                  <div class="guide-card__head">
-                    <div>
-                      <div class="q-meta" style="margin-bottom:2px">
-                        <span class="badge ${t.weak ? 'badge--warn' : ''}">Вопрос №${t.id}${t.weak ? ' · Приоритет' : ''}</span>
-                      </div>
-                      <h2 class="guide-card__title">${esc(t.title)}</h2>
-                    </div>
-                    <button type="button" class="btn btn--secondary btn--sm" data-g-drill="${t.id}">Тренировать</button>
-                  </div>
-                  ${renderLinesHtml(guideDepth === 'full' ? t.full : t.simple)}
-                </article>`
-              )
-              .join('')
-          : '<p class="muted">По вашему запросу ничего не найдено.</p>'}
-      </div>
+      <div class="guide-list" id="guide-list-wrap">${renderGuideListHtml()}</div>
     `;
   } else if (guideTab === 'anchors') {
     let lastEra = '';
@@ -1379,24 +1475,16 @@ function renderGuide() {
     });
   });
 
-  root.querySelectorAll('[data-g-drill]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const tid = Number(b.getAttribute('data-g-drill'));
-      const t = TOPIC_MAP.get(tid);
-      startEndless({ title: `№${tid} · ${t.short}`, topicIds: [tid] });
-    });
-  });
+  bindGuideDrillButtons(root);
 
   const searchEl = document.getElementById('guide-search');
   if (searchEl) {
     searchEl.addEventListener('input', () => {
       guideQuery = searchEl.value;
-      const pos = searchEl.selectionStart;
-      renderGuide();
-      const ref = document.getElementById('guide-search');
-      if (ref) {
-        ref.focus();
-        ref.setSelectionRange(pos, pos);
+      const listWrap = document.getElementById('guide-list-wrap');
+      if (listWrap) {
+        listWrap.innerHTML = renderGuideListHtml();
+        bindGuideDrillButtons(listWrap);
       }
     });
   }
@@ -1476,7 +1564,7 @@ function renderStats() {
         <div class="stat-box__lbl">Лучшая серия</div>
       </div>
       <div class="stat-box">
-        <div class="stat-box__val">${seen}/${fmtNum(QUESTIONS.length)}</div>
+        <div class="stat-box__val">${seen} / ${fmtNum(QUESTIONS.length)}</div>
         <div class="stat-box__lbl">Пройдено уникальных</div>
       </div>
     </div>
@@ -1534,6 +1622,25 @@ function renderStats() {
         : '<p class="muted" style="font-size:14px">Здесь появятся результаты экзаменационных билетов по 20 вопросов и 60-секундных спринтов.</p>'}
     </section>
 
+    ${state.oralHistory.length
+      ? `<section class="panel-card">
+          <h2 class="section-title" style="font-size:19px;margin-bottom:8px">Последние устные билеты</h2>
+          <div class="rows-list">
+            ${state.oralHistory
+              .map((h) => {
+                const label = (g) => (g === 2 ? 'уверенно' : g === 1 ? 'плаваю' : g === 0 ? 'слабо' : 'без оценки');
+                return `<div class="row-item">
+                  <div class="row-item__left">
+                    <span class="badge">№${h.topics[0]} + №${h.topics[1]}</span>
+                    <span class="muted" style="font-size:13px">${esc(label(h.graded[h.topics[0]]))} · ${esc(label(h.graded[h.topics[1]]))}</span>
+                  </div>
+                </div>`;
+              })
+              .join('')}
+          </div>
+        </section>`
+      : ''}
+
     <section class="panel-card">
       <h2 class="section-title" style="font-size:19px;margin-bottom:6px">Перенос прогресса и сброс</h2>
       <p class="muted" style="font-size:14px">Сохраните JSON-файл, чтобы перенести статистику между телефоном и компьютером.</p>
@@ -1578,19 +1685,31 @@ function renderStats() {
   });
 
   document.getElementById('input-import').addEventListener('change', (ev) => {
-    const file = ev.target.files && ev.target.files[0];
+    const input = ev.target;
+    const file = input.files && input.files[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      let nextState = null;
       try {
-        state = parseBackup(String(reader.result));
-        saveState(state);
-        syncHeaderControls();
-        renderStats();
-        showToast('Прогресс восстановлен');
+        nextState = parseBackup(String(reader.result));
       } catch (err) {
+        input.value = '';
         showToast(err.message || 'Не удалось прочитать файл');
+        return;
       }
+      input.value = '';
+      state = nextState;
+      pruneQuestionRefs(state, VALID_Q_IDS);
+      setSoundEnabled(state.sound);
+      saveState(state);
+      syncHeaderControls();
+      renderStats();
+      showToast('Прогресс восстановлен');
+    };
+    reader.onerror = () => {
+      input.value = '';
+      showToast('Не удалось прочитать файл');
     };
     reader.readAsText(file, 'utf-8');
   });
@@ -1602,6 +1721,7 @@ function renderStats() {
       return;
     }
     state = defaultState();
+    setSoundEnabled(state.sound);
     saveState(state);
     confirmResetArmed = false;
     syncHeaderControls();
@@ -1656,17 +1776,23 @@ function wireGlobalControls() {
   const shareUrlInput = document.getElementById('share-url-input');
   const shareNativeBtn = document.getElementById('share-native-btn');
 
+  const closeShareModal = () => {
+    shareModal.hidden = true;
+    if (lastFocusedEl && lastFocusedEl.isConnected) lastFocusedEl.focus();
+    lastFocusedEl = null;
+  };
+
   document.getElementById('btn-share').addEventListener('click', () => {
+    lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const url = window.location.href.split('#')[0];
     shareUrlInput.value = url;
     shareNativeBtn.hidden = !navigator.share;
     shareModal.hidden = false;
+    document.getElementById('share-close').focus();
   });
-  document.getElementById('share-close').addEventListener('click', () => {
-    shareModal.hidden = true;
-  });
+  document.getElementById('share-close').addEventListener('click', closeShareModal);
   shareModal.addEventListener('click', (ev) => {
-    if (ev.target === shareModal) shareModal.hidden = true;
+    if (ev.target === shareModal) closeShareModal();
   });
   document.getElementById('share-copy-btn').addEventListener('click', async () => {
     try {
@@ -1680,7 +1806,7 @@ function wireGlobalControls() {
   shareNativeBtn.addEventListener('click', () => {
     navigator.share({
       title: 'История·28 — тренажёр к зачёту',
-      text: '1 303 вопроса по 28 билетам Истории России (ФБ ТУСУР, до 1914 г.)',
+      text: `${fmtNum(QUESTIONS.length)} ${pluralRu(QUESTIONS.length, 'вопрос', 'вопроса', 'вопросов')} по 28 билетам Истории России (ФБ ТУСУР, до 1914 г.)`,
       url: shareUrlInput.value,
     }).catch(() => {});
   });
@@ -1689,11 +1815,12 @@ function wireGlobalControls() {
   window.addEventListener('keydown', (ev) => {
     const tag = ev.target && ev.target.tagName;
     if (ev.key === 'Escape') {
-      if (!shareModal.hidden) shareModal.hidden = true;
+      if (!shareModal.hidden) closeShareModal();
       else if (drawerTopicId !== null) closeDrawer();
       else if (currentView === 'quiz') navigate('home');
       return;
     }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (currentView !== 'quiz' || !quiz || quiz.finished || drawerTopicId !== null || !shareModal.hidden) return;
 
@@ -1701,6 +1828,7 @@ function wireGlobalControls() {
       ev.preventDefault();
       answerCurrent(Number(ev.key) - 1);
     } else if ((ev.key === 'Enter' || ev.key === ' ') && quiz.chosenIdx !== null && quiz.kind !== 'sprint') {
+      if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return;
       ev.preventDefault();
       nextQuestion();
     } else if (ev.key.toLowerCase() === 'h' || ev.key.toLowerCase() === 'р') {
@@ -1722,6 +1850,8 @@ async function boot() {
     ]);
     if (!qRes.ok || !tRes.ok) throw new Error('Ошибка загрузки базы вопросов');
     QUESTIONS = await qRes.json();
+    VALID_Q_IDS = new Set(QUESTIONS.map((q) => q.id));
+    pruneQuestionRefs(state, VALID_Q_IDS);
     TOPICS_DATA = await tRes.json();
     TOPIC_MAP = new Map(TOPICS_DATA.topics.map((t) => [t.id, t]));
     render();

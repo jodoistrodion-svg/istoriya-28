@@ -73,7 +73,10 @@ def strip_leaky_paren(c: str, ds: list[str], e: str, kind: str) -> tuple[str, st
         # Не отрезаем, если в prefix нет слова (например, пусто)
         c = prefix
         if inner.lower() not in e.lower():
-            e = f"{e.rstrip('.')} ({inner})."
+            base = e.strip()
+            if base.endswith(".") and not re.search(r"\b(?:г|гг|в|вв|с|ст|тыс|млн|млрд|руб|им|др|т\.д|т\.п|см|ок|до н\.э|н\.э)\.$", base):
+                base = base[:-1]
+            e = f"{base} ({inner})."
     return c, e
 
 
@@ -231,7 +234,14 @@ def main():
     )
 
     is_longest = sum(1 for r in records if len(r["a"]) > max(len(x) for x in r["w"]))
-    print(f"Total questions: {len(records)}  (strict-longest correct: {is_longest}/{len(records)} = {is_longest/len(records):.1%})")
+    avg_ratio = sum(len(r["a"]) / max(1, sum(len(x) for x in r["w"]) / 3) for r in records) / len(records)
+    print(f"Total questions: {len(records)}  (strict-longest correct: {is_longest}/{len(records)} = {is_longest/len(records):.1%}, mean_ratio: {avg_ratio:.2f})")
+    by_tk = collections.defaultdict(list)
+    for r in records:
+        by_tk[r["k"]].append(r)
+    for k, items in sorted(by_tk.items(), key=lambda x: -len(x[1])):
+        slk = sum(1 for r in items if len(r["a"]) > max(len(x) for x in r["w"]))
+        print(f"  type {k:7s}: {slk:3d}/{len(items):3d} ({slk/len(items):5.1%}) strict-longest")
     print(f"Output: {OUT_FILE} ({OUT_FILE.stat().st_size / 1024:.1f} KB)")
     print("By difficulty:", dict(sorted(by_diff.items())))
     print("By type:", dict(sorted(by_type.items())))

@@ -85,8 +85,17 @@ export function pickNextEndless(pool, state, weakTopics, lastId, smartWeight = t
   return candidates[candidates.length - 1];
 }
 
+const BLOCK_RANGES = [
+  [1, 3],
+  [4, 9],
+  [10, 14],
+  [15, 17],
+  [18, 24],
+  [25, 28],
+];
+
 export function buildExamTicket(allQuestions, count = 20, diffFilter = 0) {
-  // Гарантирует разнообразие по всем 6 блокам и разным темам, как настоящий билет
+  // Гарантирует покрытие всех 6 тематических блоков и максимум разных тем, как настоящий билет
   let pool = diffFilter > 0 ? allQuestions.filter((q) => q.d === diffFilter) : allQuestions;
   if (pool.length < count) pool = allQuestions;
 
@@ -96,18 +105,34 @@ export function buildExamTicket(allQuestions, count = 20, diffFilter = 0) {
     byTopic.get(q.t).push(q);
   }
 
-  const topicOrder = shuffle([...byTopic.keys()]);
   const picked = [];
   const usedIds = new Set();
+  const usedTopics = new Set();
 
-  for (const tid of topicOrder) {
+  // Сначала берём по 1 случайному вопросу из каждого из 6 блоков
+  for (const [lo, hi] of shuffle(BLOCK_RANGES)) {
+    if (picked.length >= count) break;
+    const blockTopics = shuffle([...byTopic.keys()].filter((tid) => tid >= lo && tid <= hi));
+    if (blockTopics.length) {
+      const tid = blockTopics[0];
+      const q = byTopic.get(tid)[0];
+      picked.push(q);
+      usedIds.add(q.id);
+      usedTopics.add(tid);
+    }
+  }
+
+  // Затем добираем из оставшихся уникальных тем
+  for (const tid of shuffle([...byTopic.keys()].filter((t) => !usedTopics.has(t)))) {
     if (picked.length >= count) break;
     const list = byTopic.get(tid);
     if (list && list.length) {
       picked.push(list[0]);
       usedIds.add(list[0].id);
+      usedTopics.add(tid);
     }
   }
+
   if (picked.length < count) {
     for (const q of shuffle(pool)) {
       if (picked.length >= count) break;
